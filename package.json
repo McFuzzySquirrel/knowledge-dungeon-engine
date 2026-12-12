@@ -4,24 +4,33 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist", "LICENSE"],
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean",
+    "example": "vite --host 127.0.0.1 --config examples/cozy-world/vite.config.js examples/cozy-world",
+    "example:build": "vite build --config examples/cozy-world/vite.config.js examples/cozy-world",
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "devDependencies": {
     "@types/node": "^24.19.0",
+    "three": "^0.187.0",
     "tsup": "^8.5.0",
     "typescript": "^5.6.3",
+    "vite": "^8.4.2",
     "vitest": "^4.1.6"
   }
 }

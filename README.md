@@ -103,6 +103,18 @@ storage contract.
 
 ## Project Structure
 
+Try the [experimental Three.js host](https://mcfuzzysquirrel.github.io/knowledge-dungeon-engine/examples/cozy-world/),
+or run `npm install` followed by `npm run example` and open the local URL
+printed by Vite. Walk with WASD,
+the arrow keys, or the on-screen controls; drag to orbit and scroll to zoom.
+The host includes a guided journey, subject graphs, dungeon exploration,
+note feedback, reviews, progression, statistics, suggestions, attachments,
+and an interactive 3D fishing pond. Local attachments can be previewed;
+external image links are recorded but never fetched.
+Saves and suggestion preferences stay in this browser's IndexedDB; clearing
+site data deletes them. The host requires Web Locks and permits only one
+playing tab at a time. This is an experimental host, not a production app.
+
 ```
 src/
   index.ts                     Public namespace and type exports
