@@ -102,6 +102,44 @@ describe('cozy host storage', () => {
     await storage.close();
   });
 
+  it('restores both records in one transaction and rolls back on abort', async () => {
+    const records = new Map([['engine', { version: 1 }], ['assistance', { mode: 'off' }]]);
+    let fail = false;
+    const db = {
+      transaction() {
+        const writes = [];
+        const tx = {
+          error: null,
+          objectStore: () => ({ put(value, key) {
+            writes.push([key, structuredClone(value)]);
+            if (writes.length === 2) queueMicrotask(() => {
+              if (fail) { tx.error = new Error('disk full'); tx.onabort(); }
+              else { for (const [k, v] of writes) records.set(k, v); tx.oncomplete(); }
+            });
+            return {};
+          } }),
+        };
+        return tx;
+      },
+      close() {},
+    };
+    vi.stubGlobal('indexedDB', { open() {
+      const request = { result: db };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    } });
+    const storage = await openBrowserStorage();
+    fail = true;
+    await expect(storage.restore({ version: 2 }, { mode: 'gentle' })).rejects.toThrow('disk full');
+    expect(records.get('engine')).toEqual({ version: 1 });
+    expect(records.get('assistance')).toEqual({ mode: 'off' });
+    fail = false;
+    await storage.restore({ version: 2 }, { mode: 'gentle' });
+    expect(records.get('engine')).toEqual({ version: 2 });
+    expect(records.get('assistance')).toEqual({ mode: 'gentle' });
+    await storage.close();
+  });
+
   it('waits for an in-flight transaction before closing', async () => {
     let transaction;
     const db = {

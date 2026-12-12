@@ -105,8 +105,10 @@ storage contract.
 
 Try the [experimental Three.js host](https://mcfuzzysquirrel.github.io/knowledge-dungeon-engine/examples/cozy-world/),
 or run `npm install` followed by `npm run example` and open the local URL
-printed by Vite. Walk with WASD,
-the arrow keys, or the on-screen controls; drag to orbit and scroll to zoom.
+printed by Vite. Click or tap the ground to walk, use WASD, the arrow keys,
+or the on-screen controls; drag to orbit and scroll to zoom. The in-world
+panel shows nearby actions and the minimap marks the player and early quest
+destinations. Ambient sound is optional and starts muted.
 The host includes a guided journey, subject graphs, dungeon exploration,
 note feedback, reviews, progression, statistics, suggestions, attachments,
 and an interactive 3D fishing pond. Local attachments can be previewed;
@@ -114,6 +116,13 @@ external image links are recorded but never fetched.
 Saves and suggestion preferences stay in this browser's IndexedDB; clearing
 site data deletes them. The host requires Web Locks and permits only one
 playing tab at a time. This is an experimental host, not a production app.
+Use **Save and restore** in the village or dungeon to download a private JSON
+backup (including local attachments) or replace the current save with one.
+If a save cannot be opened, the recovery control offers backup restoration.
+Backups are limited to 100 MB, contain your learning data in readable form,
+and are specific to this example—not the original game's backup format.
+Fishing offers an optional auto-hook mode; keyboard and on-screen controls
+remain available alongside click-to-move.
 
 ```
 src/

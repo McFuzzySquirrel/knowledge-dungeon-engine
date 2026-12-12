@@ -16,7 +16,9 @@ export async function openBrowserStorage() {
     if (closing) return Promise.reject(new Error('The save database is closing.'));
     const result = new Promise((resolve, reject) => {
       const tx = db.transaction(STORE, mode);
-      const request = operation(tx.objectStore(STORE));
+      let request;
+      try { request = operation(tx.objectStore(STORE)); }
+      catch (error) { tx.abort(); reject(error); return; }
       tx.oncomplete = () => resolve(request.result ?? null);
       tx.onabort = () => reject(tx.error ?? request.error ?? new Error('Save transaction was aborted.'));
     });
@@ -30,6 +32,10 @@ export async function openBrowserStorage() {
     save: (state) => transaction('readwrite', (store) => store.put(state, 'engine')),
     loadAssistance: () => transaction('readonly', (store) => store.get('assistance')),
     saveAssistance: (settings) => transaction('readwrite', (store) => store.put(settings, 'assistance')),
+    restore: (state, settings) => transaction('readwrite', (store) => {
+      store.put(state, 'engine');
+      return store.put(settings, 'assistance');
+    }),
     async close() {
       closing = true;
       await Promise.allSettled([...pending]);

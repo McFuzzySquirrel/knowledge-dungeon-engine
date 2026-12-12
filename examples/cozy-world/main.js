@@ -17,7 +17,9 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 container.appendChild(renderer.domElement);
 
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+controls.enableDamping = !reducedMotion.matches;
+reducedMotion.addEventListener('change', () => { controls.enableDamping = !reducedMotion.matches; });
 controls.enablePan = false;
 controls.minPolarAngle = Math.PI / 5;
 controls.maxPolarAngle = Math.PI / 2.15;
@@ -172,9 +174,13 @@ let dungeonScene = null;
 let dungeonPlayer = null;
 let villageGameScene = null;
 let villagePlayer = null;
+let lastPlayerMove = 0;
 let fishingScene = null;
 const villageNpcMeshes = new Map();
 let gameTick = () => {};
+let groundClick = () => {};
+let sceneKind = 'village';
+let currentTileSize = 48;
 const dungeonFloor = mat('#c8c0a3');
 const dungeonPath = mat('#aaa78e');
 const dungeonCleared = mat('#b3c99e');
@@ -249,6 +255,7 @@ function focusAt(x, z) {
 
 const gameScene = {
   showDungeon(map, snapshot) {
+    sceneKind = 'dungeon'; currentTileSize = map.tileSize;
     clearDungeon();
     clearVillageGame();
     clearFishing();
@@ -283,15 +290,18 @@ const gameScene = {
     dungeonPlayer = visitor.clone();
     dungeonScene.add(dungeonPlayer);
     this.movePlayer(snapshot.position, map.tileSize);
+    focusAt(snapshot.position.x / map.tileSize, snapshot.position.y / map.tileSize);
     document.querySelector('.scene-top').textContent = '✦  KNOWLEDGE DUNGEON';
   },
   movePlayer(position, tileSize) {
     if (!dungeonPlayer) return;
     const x = position.x / tileSize, z = position.y / tileSize;
+    if (Math.hypot(x - dungeonPlayer.position.x, z - dungeonPlayer.position.z) > 0.001) lastPlayerMove = performance.now();
     dungeonPlayer.position.set(x, 0, z);
-    focusAt(x, z);
+    if (!reducedMotion.matches) focusAt(x, z);
   },
   showVillage(structures, npcs, position, tileSize) {
+    sceneKind = 'village'; currentTileSize = tileSize;
     clearDungeon();
     clearVillageGame();
     clearFishing();
@@ -339,13 +349,16 @@ const gameScene = {
     villagePlayer.scale.setScalar(0.7);
     villageGameScene.add(villagePlayer);
     this.moveVillagePlayer(position, tileSize);
+    const playerPoint = villagePoint(position, tileSize);
+    focusAt(playerPoint.x, playerPoint.z);
     document.querySelector('.scene-top').textContent = '✦  THE VILLAGE';
   },
   moveVillagePlayer(position, tileSize) {
     if (!villagePlayer) return;
     const point = villagePoint(position, tileSize);
+    if (Math.hypot(point.x - villagePlayer.position.x, point.z - villagePlayer.position.z) > 0.001) lastPlayerMove = performance.now();
     villagePlayer.position.set(point.x, 0.1, point.z);
-    focusAt(point.x, point.z);
+    if (!reducedMotion.matches) focusAt(point.x, point.z);
   },
   moveVillageNpc(id, position, tileSize) {
     const item = villageNpcMeshes.get(id);
@@ -355,6 +368,7 @@ const gameScene = {
     if (item.label) item.label.position.set(point.x, 2.25, point.z);
   },
   showFishing(state) {
+    sceneKind = 'fishing';
     clearDungeon(); clearVillageGame(); clearFishing();
     villageScene.visible = false;
     fishingScene = createFishingScene(visitor);
@@ -365,7 +379,34 @@ const gameScene = {
   },
   updateFishing(state, time) { fishingScene?.update(state, time); },
   onTick(callback) { gameTick = callback; },
+  onGroundClick(callback) { groundClick = callback; },
 };
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+let pointerStart = null;
+const activePointers = new Set();
+renderer.domElement.addEventListener('pointerdown', (event) => {
+  activePointers.add(event.pointerId);
+  if (activePointers.size > 1) pointerStart = null;
+  else if (event.isPrimary && event.button === 0) pointerStart = { x: event.clientX, y: event.clientY, id: event.pointerId };
+});
+renderer.domElement.addEventListener('pointercancel', (event) => { activePointers.delete(event.pointerId); pointerStart = null; });
+renderer.domElement.addEventListener('pointerup', (event) => {
+  activePointers.delete(event.pointerId);
+  const start = pointerStart;
+  pointerStart = null;
+  if (!start || start.id !== event.pointerId || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8 || sceneKind === 'fishing') return;
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2);
+  raycaster.setFromCamera(pointer, camera);
+  const hit = new THREE.Vector3();
+  if (!raycaster.ray.intersectPlane(ground, hit)) return;
+  groundClick(sceneKind === 'village'
+    ? { x: (hit.x + 5.76) / 0.32 * currentTileSize, y: (hit.z + 4.8) / 0.32 * currentTileSize }
+    : { x: hit.x * currentTileSize, y: hit.z * currentTileSize });
+});
 
 function resize() {
   const width = container.clientWidth, height = container.clientHeight;
@@ -383,6 +424,39 @@ document.querySelector('#reset-view').addEventListener('click', () => {
   camera.zoom = 1; camera.updateProjectionMatrix(); controls.update();
 });
 let evening = false;
+let ambientContext = null;
+document.querySelector('#ambient-toggle').addEventListener('click', async (event) => {
+  const toggle = event.currentTarget;
+  toggle.disabled = true;
+  try {
+    if (ambientContext) {
+      await ambientContext.close(); ambientContext = null;
+      toggle.textContent = 'Ambient sound off'; toggle.setAttribute('aria-pressed', 'false');
+      return;
+    }
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) throw new Error('Ambient sound is not supported in this browser.');
+    const context = new AudioContextClass();
+    ambientContext = context;
+    const buffer = context.createBuffer(1, context.sampleRate * 4, context.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1;
+    const source = context.createBufferSource(); source.buffer = buffer; source.loop = true;
+    const filter = context.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 350;
+    const gain = context.createGain(); gain.gain.value = 0.045;
+    source.connect(filter); filter.connect(gain); gain.connect(context.destination); source.start();
+    await context.resume();
+    toggle.textContent = 'Ambient sound on'; toggle.setAttribute('aria-pressed', 'true');
+  } catch (error) {
+    if (ambientContext) { await ambientContext.close(); ambientContext = null; }
+    toggle.textContent = 'Ambient sound off'; toggle.setAttribute('aria-pressed', 'false');
+    const message = document.querySelector('#game-status');
+    message.textContent = `Unable to play ambient sound: ${error.message}`; message.classList.add('game-status-error');
+  } finally { toggle.disabled = false; }
+});
+window.addEventListener('pagehide', () => {
+  if (ambientContext) { void ambientContext.close(); ambientContext = null; }
+});
 document.querySelector('#theme-toggle').addEventListener('click', (event) => {
   evening = !evening;
   scene.background.set(evening ? '#aabbb0' : '#dfead4');
@@ -400,7 +474,12 @@ renderer.setAnimationLoop((time) => {
   const delta = lastFrame ? Math.min(time - lastFrame, 100) : 0;
   lastFrame = time;
   gameTick(delta);
-  clouds.forEach(({cloud, x}, i) => { cloud.position.x = x + Math.sin(time * 0.0003 + i) * 0.18; });
+  const player = dungeonScene ? dungeonPlayer : villageGameScene ? villagePlayer : null;
+  if (player) {
+    const base = dungeonScene ? 0 : 0.1;
+    player.position.y = base + (!reducedMotion.matches && time - lastPlayerMove < 150 ? Math.abs(Math.sin(time * 0.012)) * 0.07 : 0);
+  }
+  clouds.forEach(({cloud, x}, i) => { cloud.position.x = reducedMotion.matches ? x : x + Math.sin(time * 0.0003 + i) * 0.18; });
   controls.update();
   renderer.render(scene, camera);
 });
