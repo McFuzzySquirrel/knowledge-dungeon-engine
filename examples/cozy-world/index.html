@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f4ec" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23243f30'/%3E%3Ctext x='32' y='47' text-anchor='middle' font-size='44' fill='%23c7d7a2'%3E✳%3C/text%3E%3C/svg%3E" />
+    <title>Little Haven — a cozy world</title>
+    <script type="module" crossorigin src="./assets/index-B87s0n3X.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CvdBSRoc.css">
+  </head>
+  <body>
+    <div id="app">
+      <aside class="sidebar">
+        <a class="brand" href="#" aria-label="Little Haven home">
+          <span class="brand-mark">✳</span>
+          <span>little haven<small>A PLACE TO UNWIND</small></span>
+        </a>
+        <div class="sidebar-label">YOUR LITTLE WORLD</div>
+        <nav class="navigation" aria-label="World navigation">
+          <a class="nav-link active" href="#world"><span>⌂</span> The clearing <b>↗</b></a>
+          <a class="nav-link" href="#about"><span>✿</span> About this place</a>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="sidebar-art"><span>✳</span><span>✦</span><span>✳</span></div>
+          <p>Take the scenic route.</p>
+          <small>A little pause for your day.</small>
+        </div>
+        <div class="sidebar-footer"><span>✦</span> MADE FOR SLOW MOMENTS</div>
+      </aside>
+
+      <main id="world">
+        <header class="topbar">
+          <div class="breadcrumbs">YOUR WORLD <span>/</span> <strong>THE CLEARING</strong></div>
+          <div class="top-actions">
+            <span class="weather"><span>☀</span> <span id="weather-label">A lovely day</span></span>
+            <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to evening" title="Switch to evening">☾</button>
+          </div>
+        </header>
+
+        <div class="content">
+          <div class="heading-row">
+            <div>
+              <div class="eyebrow"><span></span> A LITTLE SPACE OF YOUR OWN</div>
+              <h1>Welcome to your <em>haven.</em></h1>
+              <p class="intro">A quieter corner of the world, just for you.</p>
+            </div>
+            <div class="date-stamp"><span>✳</span><div>TAKE A BREATH<small>You're right where you need to be.</small></div></div>
+          </div>
+
+          <section class="world-card" aria-label="Interactive 3D clearing">
+            <div id="scene-container"></div>
+            <div class="scene-top"><span class="live-dot"></span> YOUR COZY CORNER <span class="scene-number">NO. 001</span></div>
+            <div class="scene-controls">
+              <button id="reset-view" type="button" title="Reset view" aria-label="Reset view">⌂</button>
+              <span>DRAG TO EXPLORE <i>·</i> SCROLL TO ZOOM</span>
+            </div>
+            <section id="fishing-hud" hidden aria-label="Fishing controls"></section>
+          </section>
+
+          <section class="game-panel" aria-label="Knowledge Dungeon">
+            <div class="game-heading">
+              <div><div class="section-kicker">✦ &nbsp; YOUR ADVENTURE</div><h2>Knowledge Dungeon</h2><p id="game-status" role="status" aria-live="polite">Opening your local save…</p></div>
+              <div id="game-actions"></div>
+            </div>
+            <section id="quest-guide" class="quest-guide" aria-label="Guided journey"></section>
+            <div id="game-content"></div>
+            <div id="movement-controls" class="movement" hidden aria-label="Movement controls">
+              <span>Move with WASD or arrow keys</span>
+              <div class="dpad">
+                <button type="button" data-move="up" aria-label="Move up">↑</button>
+                <button type="button" data-move="left" aria-label="Move left">←</button>
+                <button type="button" data-move="down" aria-label="Move down">↓</button>
+                <button type="button" data-move="right" aria-label="Move right">→</button>
+              </div>
+            </div>
+          </section>
+          <dialog id="game-dialog"><div id="dialog-content"></div></dialog>
+
+          <div class="below-world">
+            <section class="welcome-copy" id="about">
+              <div class="section-kicker"><span>✦</span> A NOTE FROM THE CLEARING</div>
+              <h2>Stay a little while<span>.</span></h2>
+              <p>There's no rush here. Wander through the trees, find a sunny spot, and make yourself at home.</p>
+            </section>
+          </div>
+          <footer><span>✳ &nbsp; LITTLE HAVEN</span><span>MADE WITH A LITTLE BIT OF MAGIC &nbsp; ✦</span></footer>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>
