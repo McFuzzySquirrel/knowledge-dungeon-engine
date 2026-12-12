@@ -1,7 +1,9 @@
-import { KnowledgeDungeonEngine, dungeonNavigation, village, villageWorld, fishingState, archetypes, statistics, assistance, notes } from '../../src/index.ts';
+import { KnowledgeDungeonEngine, dungeonNavigation, village, villageWorld, fishingState, archetypes, statistics, assistance, notes, world } from '../../src/index.ts';
 import { acquireSaveLock, openBrowserStorage } from './storage.js';
 import { QUEST_GUIDE, nextGuidedStep } from './quest.js';
 import { reviewPrompts } from './studyView.js';
+import { dungeonRoute, movementStep } from './clickMovement.js';
+import { createBackup, readBackup, MAX_BACKUP_BYTES } from './backup.js';
 
 const status = document.querySelector('#game-status');
 const actions = document.querySelector('#game-actions');
@@ -11,6 +13,10 @@ const dialog = document.querySelector('#game-dialog');
 const dialogContent = document.querySelector('#dialog-content');
 const questGuide = document.querySelector('#quest-guide');
 const fishingHud = document.querySelector('#fishing-hud');
+const worldHud = document.querySelector('#world-hud');
+const minimap = document.querySelector('#minimap');
+const locationStatus = document.querySelector('#location-status');
+let dialogOpener = null;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -32,12 +38,43 @@ function field(label, value = '', multiline = false) {
   return { wrapper, input };
 }
 function openDialog(title, description) {
+  const active = document.activeElement;
+  const region = [actions, content, questGuide, worldHud, fishingHud].find((item) => item.contains(active));
+  dialogOpener = { element: active, region, tag: active?.tagName, text: active?.textContent };
   delete dialog.dataset.review;
-  dialogContent.replaceChildren(element('h2', title), element('p', description));
+  const heading = element('h2', title); heading.id = 'dialog-title';
+  const detail = element('p', description); detail.id = 'dialog-description';
+  dialogContent.replaceChildren(heading, detail);
   dialog.showModal();
 }
 
 export async function startGame(scene) {
+  const recovery = document.querySelector('#save-recovery');
+  const recoveryButton = document.querySelector('#recovery-restore');
+  recoveryButton.addEventListener('click', async () => {
+    let recoverStorage, unlock;
+    recoveryButton.disabled = true;
+    try {
+      const file = document.querySelector('#recovery-file').files[0];
+      if (!file) throw new Error('Choose a backup file first.');
+      if (file.size > MAX_BACKUP_BYTES) throw new Error('The backup exceeds the 100 MB limit.');
+      const backup = await readBackup(await file.text());
+      if (!window.confirm('Replace all current game progress and suggestion settings with this backup? This cannot be undone.')) return;
+      unlock = await acquireSaveLock();
+      recoverStorage = await openBrowserStorage();
+      await recoverStorage.restore(backup.state, backup.settings);
+      await recoverStorage.close(); recoverStorage = null;
+      unlock(); unlock = null;
+      window.location.reload();
+    } catch (error) {
+      status.textContent = `Unable to restore the backup: ${error.message}`;
+      status.classList.add('game-status-error');
+    } finally {
+      if (recoverStorage) await recoverStorage.close();
+      unlock?.();
+      recoveryButton.disabled = false;
+    }
+  });
   let releaseLock;
   let storage;
   try {
@@ -47,6 +84,7 @@ export async function startGame(scene) {
     releaseLock?.();
     status.textContent = `Unable to open the game: ${error.message}`;
     status.classList.add('game-status-error');
+    recovery.hidden = false;
     return;
   }
   window.addEventListener('pagehide', () => { void storage.close().then(releaseLock); }, { once: true });
@@ -78,6 +116,7 @@ export async function startGame(scene) {
     await storage.close(); releaseLock();
     status.textContent = `Unable to load your save: ${error.message}`;
     status.classList.add('game-status-error');
+    recovery.hidden = false;
     return;
   }
 
@@ -89,6 +128,9 @@ export async function startGame(scene) {
   let fishing = null;
   let pendingJourney = null;
   let assistanceSaveError = null;
+  let route = [];
+  let restoring = false;
+  const pendingVisits = new Set();
   const held = new Set();
   const tileSize = village.VILLAGE_MAP.tileSize;
   let villagePosition = {
@@ -143,6 +185,7 @@ export async function startGame(scene) {
     return result;
   }
   async function perform(action) {
+    if (restoring) return;
     if (busy) { report('Please wait for the current action to finish.'); return; }
     busy = true;
     try { await action(); }
@@ -161,14 +204,47 @@ export async function startGame(scene) {
     }
     finally { busy = false; }
   }
-  async function visit(roomId) {
+  function visit(roomId) {
     if (!roomId) return;
-    try { await engine.recordRoomVisit(roomId); }
-    catch (error) { report(`Room visit not saved: ${error.message}`, true); }
+    const pending = engine.recordRoomVisit(roomId).catch((error) => { report(`Room visit not saved: ${error.message}`, true); });
+    pendingVisits.add(pending);
+    pending.finally(() => pendingVisits.delete(pending));
+  }
+  function backupDialog() {
+    openDialog('Save and restore', 'Download a private backup of this browser’s game, including local attachments and suggestion settings. Restoring replaces the current save.');
+    const pickerLabel = element('label', 'Choose a Little Haven backup');
+    const picker = document.createElement('input'); picker.type = 'file'; picker.accept = '.json,application/json';
+    pickerLabel.append(picker);
+    const controls = element('div', undefined, 'game-buttons');
+    controls.append(button('Download backup', () => perform(async () => {
+      if (pendingJourney || assistanceSaveError) throw new Error('Retry the unsaved journey or suggestion changes before downloading.');
+      await Promise.all([...pendingVisits]);
+      const backup = await createBackup(engine.snapshot(), assistanceSettings);
+      const url = URL.createObjectURL(new Blob([backup], { type: 'application/json' }));
+      const link = document.createElement('a'); link.href = url; link.download = 'little-haven-backup.json';
+      link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      report('Backup downloaded. Keep it somewhere private.');
+    }), 'primary'), button('Restore backup', () => perform(async () => {
+      const file = picker.files[0];
+      if (!file) throw new Error('Choose a backup file first.');
+      if (file.size > MAX_BACKUP_BYTES) throw new Error('The backup exceeds the 100 MB limit.');
+      const backup = await readBackup(await file.text());
+      if (!window.confirm('Replace all current game progress and suggestion settings with this backup? This cannot be undone. Download a backup first if you want to keep the current save.')) return;
+      await Promise.all([...pendingVisits]);
+      await storage.restore(backup.state, backup.settings);
+      restoring = true;
+      dialog.close();
+      report('Backup restored. Reloading your game.');
+      await storage.close();
+      releaseLock();
+      window.location.reload();
+    })), button('Close', () => dialog.close()));
+    dialogContent.append(pickerLabel, controls);
   }
   function mountDungeon(preferredRoomId = null) {
     const active = subject();
     if (!active) return;
+    route = [];
     navigation = dungeonNavigation.createDungeonNavigation(active.dungeon);
     if (preferredRoomId && active.rooms[preferredRoomId]) navigation.travelToRoom(preferredRoomId);
     const snapshot = navigation.snapshot();
@@ -180,6 +256,7 @@ export async function startGame(scene) {
   }
   function showVillage() {
     navigation = null;
+    route = [];
     held.clear();
     fishingHud.hidden = true;
     fishingHud.replaceChildren();
@@ -188,6 +265,62 @@ export async function startGame(scene) {
   }
   function nearby() {
     return villageWorld.nearbyVillageTargets(villagePosition, engine.villageStructures(), villagers);
+  }
+  function updateNearby() {
+    const targets = nearby();
+    const key = targets.map((target) => `${target.kind}:${target.id}`).join('|');
+    if (key === nearbyKey) return;
+    locationStatus.textContent = targets.length ? `Nearby: ${targets.map((target) => target.label).join(', ')}.` : 'No nearby interactions.';
+    render();
+  }
+  function drawMinimap() {
+    const ctx = minimap.getContext('2d');
+    const width = minimap.width, height = minimap.height;
+    ctx.clearRect(0, 0, width, height);
+    if (fishing) { minimap.hidden = true; return; }
+    minimap.hidden = false;
+    if (!navigation) {
+      const scaleX = width / (village.VILLAGE_MAP.width * tileSize);
+      const scaleY = height / (village.VILLAGE_MAP.height * tileSize);
+      for (const structure of engine.villageStructures()) {
+        if (!['portal-icon', 'training-gate', 'fishing-pond', 'keeper-tower'].includes(structure.type)) continue;
+        ctx.fillStyle = structure.type === 'portal-icon' ? '#b67556' : '#739376';
+        ctx.fillRect(structure.gridX * tileSize * scaleX, structure.gridY * tileSize * scaleY,
+          Math.max(4, structure.width * tileSize * scaleX), Math.max(4, structure.height * tileSize * scaleY));
+      }
+      const keeper = villagers.find((item) => item.npc.id === 'keeper');
+      if (keeper) { ctx.fillStyle = '#d09b4f'; ctx.fillRect(keeper.position.x * scaleX - 2, keeper.position.y * scaleY - 2, 5, 5); }
+      const training = engine.villageStructures().find((item) => item.type === 'training-gate');
+      const target = state.session.questStep === 'meet-keeper' ? keeper?.position
+        : state.session.questStep === 'visit-training' && training
+          ? { x: (training.gridX + training.width / 2) * tileSize, y: (training.gridY + training.height / 2) * tileSize }
+          : null;
+      if (target) {
+        ctx.strokeStyle = '#b96635'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(target.x * scaleX, target.y * scaleY, 7, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.fillStyle = '#243f30';
+      ctx.beginPath(); ctx.arc(villagePosition.x * scaleX, villagePosition.y * scaleY, 3.5, 0, Math.PI * 2); ctx.fill();
+      return;
+    }
+    const map = navigation.map, visible = new Set(navigation.snapshot().visibleRoomIds);
+    const bounds = map.bounds;
+    const scale = Math.min((width - 16) / Math.max(1, bounds.maxX - bounds.minX),
+      (height - 16) / Math.max(1, bounds.maxY - bounds.minY));
+    const x = (n) => 8 + (n - bounds.minX) * scale, y = (n) => 8 + (n - bounds.minY) * scale;
+    ctx.fillStyle = '#b7b69c';
+    for (const corridor of map.corridors) {
+      if (!visible.has(corridor.fromRoomId) || !visible.has(corridor.toRoomId)) continue;
+      for (const point of corridor.pathTiles) ctx.fillRect(x(point.x), y(point.y), Math.max(1, scale), Math.max(1, scale));
+    }
+    for (const room of map.rooms) {
+      if (!visible.has(room.roomId)) continue;
+      ctx.fillStyle = room.status === 'ArtifactCollected' ? '#88a980' : '#d0bf9e';
+      ctx.fillRect(x(room.gridX), y(room.gridY), room.width * scale, room.height * scale);
+    }
+    const position = navigation.snapshot().position;
+    ctx.fillStyle = '#243f30'; ctx.beginPath();
+    ctx.arc(x(position.x / map.tileSize), y(position.y / map.tileSize), 3.5, 0, Math.PI * 2); ctx.fill();
   }
   function interact(target) {
     perform(async () => {
@@ -610,7 +743,11 @@ export async function startGame(scene) {
   }
   function attachmentsDialog(room, refresh = false) {
     const description = 'Add local images up to 5 MB. They stay in this browser; external links are never fetched.';
-    if (refresh) dialogContent.replaceChildren(element('h2', 'Room attachments'), element('p', description));
+    if (refresh) {
+      const heading = element('h2', 'Room attachments'); heading.id = 'dialog-title';
+      const detail = element('p', description); detail.id = 'dialog-description';
+      dialogContent.replaceChildren(heading, detail);
+    }
     else openDialog('Room attachments', description);
     for (const attachment of room.attachments) {
       const row = element('div', undefined, 'game-buttons');
@@ -669,13 +806,14 @@ export async function startGame(scene) {
           context: { subjectId: begun.context.subjectId, subjectName: begun.context.subjectName, roomId: begun.context.roomId },
           machine: fishingState.createFishingState({ viewport: { width: 800, height: 600 }, nowMs: performance.now(), eligible: true }),
           rng: fishingState.createFishingSessionRng(new Date().toISOString().slice(0, 10), state.session.playerClass ?? 'scholar'),
-          ready: null, failed: false, lastMissedRoomId: null, missedThisVisit: 0,
+          ready: null, failed: false, lastMissedRoomId: null, missedThisVisit: 0, autoHook: false,
         };
         dialog.close();
         held.clear();
         scene.showFishing(fishing.machine);
         renderFishing();
         fishingHud.scrollIntoView({ block: 'nearest' });
+        fishingHud.querySelector('button.primary')?.focus({ preventScroll: true });
       })));
     }
     dialogContent.append(list, button('Close', () => dialog.close()));
@@ -689,6 +827,9 @@ export async function startGame(scene) {
   }
   function renderFishing() {
     if (!fishing) return;
+    const focused = fishingHud.contains(document.activeElement) ? document.activeElement.textContent : null;
+    worldHud.hidden = true;
+    drawMinimap();
     const { machine, ready } = fishing;
     const hints = { idle: 'Start charging, then cast.', powering: 'Choose when to cast.', casting: 'Casting…',
       waiting: 'Waiting for a bite…', biting: 'A bite! Set the hook.', reeling: 'Reeling in…',
@@ -699,7 +840,6 @@ export async function startGame(scene) {
     panel.setAttribute('aria-label', 'Fishing controls');
     panel.append(element('h3', 'Fisher’s Rest'),
       element('p', `Fishing for ${fishing.context.subjectName} · ${hints[machine.phase]}`));
-    panel.querySelector('p').setAttribute('role', 'status');
     if (assistanceSaveError) {
       const warning = element('p', `Suggestion history was not saved: ${assistanceSaveError}. Retry from the guided journey before reloading.`, 'error');
       warning.setAttribute('role', 'alert');
@@ -712,28 +852,18 @@ export async function startGame(scene) {
     if (fishing.failed) {
       panel.append(element('p', 'Fishing stopped because an action failed. Return to the village and try again.', 'error'));
     } else if (machine.phase === 'idle') {
+      const autoLabel = element('label', undefined, 'check');
+      const auto = document.createElement('input'); auto.type = 'checkbox'; auto.checked = fishing.autoHook;
+      auto.addEventListener('change', () => { fishing.autoHook = auto.checked; });
+      autoLabel.append(auto, document.createTextNode(' Auto-hook bites (no reaction timer)'));
+      panel.append(autoLabel);
       controls.append(button('Start charging', () => { fishingEvent('begin-power'); renderFishing(); }, 'primary'));
       controls.append(button('Suggestions', guidanceDialog));
     } else if (machine.phase === 'powering') {
       panel.append(element('p', `Cast power: ${Math.round(machine.power * 100)}%`, 'fish-power'));
       controls.append(button('Cast line', () => { fishingEvent('release'); renderFishing(); }, 'primary'));
     } else if (machine.phase === 'biting') {
-      controls.append(button('Set the hook!', () => perform(async () => {
-        fishingEvent('hook');
-        renderFishing();
-        try {
-          const result = checked(await engine.dispatchFishing({ type: 'fishing/bite-resolve', payload: {
-            subject: fishing.context, castNumber: fishing.machine.castNumber,
-            resolution: 'hooked', catalogId: fishing.machine.candidate.id,
-          } }));
-          fishing.ready = result.catch;
-        } catch (error) {
-          fishing.failed = true;
-          renderFishing();
-          throw error;
-        }
-        renderFishing();
-      }), 'primary'));
+      controls.append(button('Set the hook!', setHook, 'primary'));
     } else if (machine.phase === 'missed') {
       controls.append(button('Try again', () => { fishingEvent('reset'); fishing.ready = null; renderFishing(); }, 'primary'));
     } else if (machine.phase === 'caught' && ready) {
@@ -756,6 +886,29 @@ export async function startGame(scene) {
       await engine.returnToVillage(); fishing = null; showVillage(); report('Back in the village.');
     })));
     panel.append(controls);
+    if (focused !== null) {
+      const next = [...fishingHud.querySelectorAll('button')].find((item) => item.textContent === focused)
+        ?? fishingHud.querySelector('button.primary, button');
+      next?.focus({ preventScroll: true });
+    }
+  }
+  function setHook() {
+    perform(async () => {
+        fishingEvent('hook');
+        renderFishing();
+        try {
+          const result = checked(await engine.dispatchFishing({ type: 'fishing/bite-resolve', payload: {
+            subject: fishing.context, castNumber: fishing.machine.castNumber,
+            resolution: 'hooked', catalogId: fishing.machine.candidate.id,
+          } }));
+          fishing.ready = result.catch;
+        } catch (error) {
+          fishing.failed = true;
+          renderFishing();
+          throw error;
+        }
+        renderFishing();
+    });
   }
   function finishCatch(recall) {
     perform(async () => {
@@ -776,6 +929,7 @@ export async function startGame(scene) {
   }
   function tickFishing() {
     if (!fishing || fishing.failed) return;
+    if (fishing.autoHook && fishing.machine.phase === 'biting' && !busy) { setHook(); return; }
     const old = fishing.machine.phase;
     const result = fishingState.reduceFishing(fishing.machine, { type: 'tick', nowMs: performance.now() }, fishing.rng);
     fishing.machine = result.state;
@@ -785,6 +939,10 @@ export async function startGame(scene) {
       if (label) label.textContent = `Cast power: ${Math.round(fishing.machine.power * 100)}%`;
     }
     if (old === fishing.machine.phase) return;
+    document.querySelector('#fishing-status').textContent = ({
+      idle: 'Ready to cast.', powering: 'Charging.', casting: 'Casting.', waiting: 'Waiting for a bite.',
+      biting: 'A bite! Set the hook.', reeling: 'Reeling in.', caught: 'Your catch is ready.', missed: 'The fish got away.',
+    })[fishing.machine.phase];
     if (fishing.machine.phase === 'waiting') {
       const session = fishing, machine = fishing.machine, context = fishing.context;
       engine.dispatchFishing({ type: 'fishing/cast-complete', payload: {
@@ -799,6 +957,20 @@ export async function startGame(scene) {
     renderFishing();
   }
   function render() {
+    const focused = document.activeElement;
+    const regions = [actions, content, questGuide, worldHud];
+    const region = regions.find((item) => item.contains(focused));
+    const identity = region && focused.matches('button, select') ? {
+      text: focused.textContent, tag: focused.tagName,
+      index: [...region.querySelectorAll(focused.tagName)].filter((item) => item.textContent === focused.textContent).indexOf(focused),
+    } : null;
+    renderContent();
+    if (identity && !dialog.open) {
+      const candidates = [...region.querySelectorAll(identity.tag)].filter((item) => item.textContent === identity.text);
+      candidates[identity.index]?.focus({ preventScroll: true });
+    }
+  }
+  function renderContent() {
     actions.replaceChildren(); content.replaceChildren();
     const [questTitle, questDescription] = QUEST_GUIDE[state.session.questStep];
     questGuide.replaceChildren(element('div', '✦  GUIDED JOURNEY', 'section-kicker'),
@@ -820,6 +992,13 @@ export async function startGame(scene) {
       questGuide.append(button('Use an existing subject', () => perform(() => advanceJourney('subject'))));
     }
     if (fishing) { renderFishing(); return; }
+    worldHud.hidden = false;
+    worldHud.replaceChildren(element('p', `✦ ${questTitle}`));
+    if (route.length) worldHud.append(button('Stop walking', () => { route = []; render(); report('Stopped walking.'); }));
+    if (['meet-keeper', 'visit-training'].includes(state.session.questStep) && !navigation) {
+      worldHud.append(element('p', 'Your destination is circled on the map.'));
+    }
+    drawMinimap();
     const active = subject();
     const playing = state.session.world === 'dungeon' && active && navigation;
     movement.hidden = false;
@@ -836,7 +1015,7 @@ export async function startGame(scene) {
         await advanceJourney('dungeon');
         mountDungeon(); report('Welcome! Walk through the dungeon and open a room to write a note.');
       }), 'primary'), button('Create subject', createSubjectDialog), button('Archetype', archetypeDialog),
-      button('Journal', statisticsDialog), button('Suggestions', guidanceDialog));
+      button('Journal', statisticsDialog), button('Suggestions', guidanceDialog), button('Save and restore', backupDialog));
       if (pond) actions.append(button('Go fishing', () => fishingSubjectDialog(pond.id)));
       const list = element('div', undefined, 'game-list');
       const portals = engine.villageStructures().filter((item) => item.type === 'portal-icon');
@@ -856,13 +1035,19 @@ export async function startGame(scene) {
       panel.append(text);
       if (targets.length) {
         const buttons = element('div', undefined, 'game-buttons');
-        for (const target of targets) buttons.append(button(`${target.kind === 'npc' ? 'Talk to' : 'Visit'} ${target.label}`, () => interact(target)));
+        const sceneButtons = element('div', undefined, 'game-buttons');
+        for (const target of targets) {
+          const label = `${target.kind === 'npc' ? 'Talk to' : 'Visit'} ${target.label}`;
+          buttons.append(button(label, () => interact(target)));
+          sceneButtons.append(button(label, () => interact(target)));
+        }
+        worldHud.append(sceneButtons);
         panel.append(buttons);
       }
       content.append(panel);
       return;
     }
-    actions.append(button('Map', mapDialog), button('Progress', progressDialog), button('Return to village', () => perform(async () => {
+    actions.append(button('Map', mapDialog), button('Progress', progressDialog), button('Save and restore', backupDialog), button('Return to village', () => perform(async () => {
       await engine.returnToVillage(); showVillage(); report('Back in the clearing. Your progress is saved on this browser.');
     })));
     const phaseLabel = element('label', 'Study phase', 'phase-selector');
@@ -893,6 +1078,12 @@ export async function startGame(scene) {
         button('Add topic', () => addTopicDialog(room)), button('Manage topic', () => manageTopicDialog(room)),
         button('Attachments', () => attachmentsDialog(room)));
       if (room.validationState.finalPass) buttons.append(button('Review', () => perform(() => reviewDialog(room))));
+      const sceneButtons = element('div', undefined, 'game-buttons');
+      sceneButtons.append(button(room.validationState.finalPass ? 'Edit note' : 'Write note', () => perform(async () => {
+        await advanceJourney('encounter'); noteDialog(room);
+      })));
+      if (room.validationState.finalPass) sceneButtons.append(button('Review', () => perform(() => reviewDialog(room))));
+      worldHud.append(element('p', room.topic), sceneButtons);
       const snapshot = navigation.snapshot();
       if (snapshot.portalUpRoomId === room.roomId || snapshot.portalDownRoomIds.includes(room.roomId)) {
         buttons.append(button('Change floor', () => {
@@ -906,38 +1097,73 @@ export async function startGame(scene) {
     content.append(panel);
   }
   engine.subscribe((next) => { state = next; render(); });
+  function walkTo(point) {
+    if (dialog.open || busy || fishing) return;
+    held.clear();
+    if (navigation) {
+      const snapshot = navigation.snapshot();
+      const path = dungeonRoute(navigation.map, snapshot.visibleRoomIds, snapshot.position, point);
+      if (!path) { route = []; render(); report('That place cannot be reached on this floor.', true); return; }
+      route = path;
+    } else {
+      if (point.x < 0 || point.y < 0 || point.x > village.VILLAGE_MAP.width * tileSize || point.y > village.VILLAGE_MAP.height * tileSize) {
+        route = []; render(); report('Choose a place inside the village.', true); return;
+      }
+      route = [point];
+    }
+    report('Walking to your destination.');
+    render();
+  }
+  scene.onGroundClick(walkTo);
   const keyMap = { arrowup: 'up', w: 'up', arrowdown: 'down', s: 'down', arrowleft: 'left', a: 'left', arrowright: 'right', d: 'right' };
   window.addEventListener('keydown', (event) => {
     const key = keyMap[event.key.toLowerCase()];
-    if (dialog.open || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
+    if (dialog.open || fishing || event.ctrlKey || event.metaKey || event.altKey
+      || /INPUT|TEXTAREA|SELECT|BUTTON|A/.test(document.activeElement?.tagName)
+      || document.activeElement?.isContentEditable) return;
     if (event.key.toLowerCase() === 'e' && !navigation) {
       const target = nearby()[0]; if (target) { event.preventDefault(); interact(target); }
       return;
     }
     if (!key) return;
-    event.preventDefault(); held.add(key);
+    event.preventDefault(); if (route.length) { route = []; render(); } held.add(key);
   });
   window.addEventListener('keyup', (event) => { const key = keyMap[event.key.toLowerCase()]; if (key) held.delete(key); });
   window.addEventListener('blur', () => held.clear());
   for (const control of movement.querySelectorAll('[data-move]')) {
     control.addEventListener('pointerdown', (event) => {
-      event.preventDefault(); control.setPointerCapture(event.pointerId); held.add(control.dataset.move);
+      event.preventDefault(); if (route.length) { route = []; render(); } control.setPointerCapture(event.pointerId); held.add(control.dataset.move);
     });
     for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
       control.addEventListener(name, () => held.delete(control.dataset.move));
     }
+    control.addEventListener('click', (event) => {
+      if (event.detail !== 0 || fishing || dialog.open || busy) return;
+      const current = navigation ? navigation.snapshot().position : villagePosition;
+      const direction = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[control.dataset.move];
+      const stepSize = navigation ? navigation.map.tileSize : tileSize;
+      walkTo({ x: current.x + direction[0] * stepSize, y: current.y + direction[1] * stepSize });
+    });
   }
-  dialog.addEventListener('close', () => held.clear());
+  dialog.addEventListener('close', () => {
+    held.clear();
+    if (dialog.open || restoring || !dialogOpener) return;
+    const { element: original, region, tag, text } = dialogOpener;
+    const replacement = region && [...region.querySelectorAll(tag)].find((item) => item.textContent === text);
+    (original?.isConnected ? original : replacement ?? actions.querySelector('button'))?.focus({ preventScroll: true });
+    dialogOpener = null;
+  });
   dialog.addEventListener('cancel', (event) => {
-    if (fishing) { event.preventDefault(); report('Return to the village to end your fishing session.'); }
-    else if (dialog.dataset.review) {
+    if (dialog.dataset.review) {
       event.preventDefault();
       let message = dialogContent.querySelector('.error');
       if (!message) { message = element('p', undefined, 'error'); dialogContent.append(message); }
+      message.setAttribute('role', 'alert');
       message.textContent = 'Save or discard this review before leaving.';
     }
   });
   scene.onTick((delta) => {
+    if (restoring) return;
     if (fishing) { tickFishing(); return; }
     if (!navigation && !dialog.open) {
       for (const villager of villagers) {
@@ -945,24 +1171,40 @@ export async function startGame(scene) {
         villager.position = villager.wanderer.position;
         scene.moveVillageNpc(villager.npc.id, villager.position, tileSize);
       }
-      const key = nearby().map((target) => `${target.kind}:${target.id}`).join('|');
-      if (key !== nearbyKey) render();
+      updateNearby();
     }
-    if (dialog.open || busy || !held.size) return;
-    const direction = { x: Number(held.has('right')) - Number(held.has('left')),
+    if (dialog.open || busy || (!held.size && !route.length)) return;
+    let direction = { x: Number(held.has('right')) - Number(held.has('left')),
       y: Number(held.has('down')) - Number(held.has('up')) };
+    let elapsed = delta;
+    if (!held.size && route.length) {
+      const position = navigation ? navigation.snapshot().position : villagePosition;
+      let step = movementStep(position, route[0], navigation ? world.DUNGEON_PLAYER_SPEED : village.PLAYER_SPEED, delta);
+      while (!step && route.length) {
+        route.shift();
+        if (route.length) step = movementStep(position, route[0], navigation ? world.DUNGEON_PLAYER_SPEED : village.PLAYER_SPEED, delta);
+      }
+      if (!step) { render(); report('Arrived at your destination.'); return; }
+      direction = step.direction; elapsed = step.delta;
+    }
     if (!navigation) {
-      villagePosition = villageWorld.stepVillagePlayer(villagePosition, direction, delta);
+      villagePosition = villageWorld.stepVillagePlayer(villagePosition, direction, elapsed);
       scene.moveVillagePlayer(villagePosition, tileSize);
-      const key = nearby().map((target) => `${target.kind}:${target.id}`).join('|');
-      if (key !== nearbyKey) render();
+      drawMinimap();
+      updateNearby();
       return;
     }
-    const next = navigation.move(direction, delta);
+    const before = navigation.snapshot().position;
+    const next = navigation.move(direction, elapsed);
+    if (route.length && elapsed > 0 && Math.hypot(next.position.x - before.x, next.position.y - before.y) < 0.01) {
+      route = []; render(); report('The way is blocked. Choose another destination.', true);
+    }
+    drawMinimap();
     if (next.floorId !== floor) { floor = next.floorId; scene.showDungeon(navigation.map, next); }
     else scene.movePlayer(next.position, navigation.map.tileSize);
     if (next.currentRoomId !== lastRoom) {
       lastRoom = next.currentRoomId; visit(lastRoom); render();
+      locationStatus.textContent = currentRoom() ? `Entered ${currentRoom().topic}.` : 'Dungeon corridor.';
     }
   });
   if (state.session.world === 'dungeon' && subject()) mountDungeon();

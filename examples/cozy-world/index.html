@@ -32,6 +32,7 @@
           <div class="breadcrumbs">YOUR WORLD <span>/</span> <strong>THE CLEARING</strong></div>
           <div class="top-actions">
             <span class="weather"><span>☀</span> <span id="weather-label">A lovely day</span></span>
+            <button id="ambient-toggle" class="ambient-toggle" type="button" aria-pressed="false">Ambient sound off</button>
             <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to evening" title="Switch to evening">☾</button>
           </div>
         </header>
@@ -51,8 +52,10 @@
             <div class="scene-top"><span class="live-dot"></span> YOUR COZY CORNER <span class="scene-number">NO. 001</span></div>
             <div class="scene-controls">
               <button id="reset-view" type="button" title="Reset view" aria-label="Reset view">⌂</button>
-              <span>DRAG TO EXPLORE <i>·</i> SCROLL TO ZOOM</span>
+              <span>CLICK TO WALK <i>·</i> DRAG TO ORBIT <i>·</i> SCROLL TO ZOOM</span>
             </div>
+            <section id="world-hud" hidden aria-label="Nearby actions"></section>
+            <canvas id="minimap" width="180" height="130" aria-hidden="true"></canvas>
             <section id="fishing-hud" hidden aria-label="Fishing controls"></section>
           </section>
 
@@ -61,10 +64,17 @@
               <div><div class="section-kicker">✦ &nbsp; YOUR ADVENTURE</div><h2>Knowledge Dungeon</h2><p id="game-status" role="status" aria-live="polite">Opening your local save…</p></div>
               <div id="game-actions"></div>
             </div>
+            <section id="save-recovery" hidden aria-label="Restore a backup">
+              <p>If your save cannot be opened, you can replace it with a Little Haven backup.</p>
+              <label>Choose a backup <input id="recovery-file" type="file" accept=".json,application/json"></label>
+              <button id="recovery-restore" type="button">Restore backup</button>
+            </section>
             <section id="quest-guide" class="quest-guide" aria-label="Guided journey"></section>
+            <p id="location-status" class="sr-only" role="status" aria-live="polite"></p>
+            <p id="fishing-status" class="sr-only" role="status" aria-live="polite"></p>
             <div id="game-content"></div>
             <div id="movement-controls" class="movement" hidden aria-label="Movement controls">
-              <span>Move with WASD or arrow keys</span>
+              <span>Click the ground to walk, or use these controls, WASD, or arrow keys.</span>
               <div class="dpad">
                 <button type="button" data-move="up" aria-label="Move up">↑</button>
                 <button type="button" data-move="left" aria-label="Move left">←</button>
@@ -73,7 +83,7 @@
               </div>
             </div>
           </section>
-          <dialog id="game-dialog"><div id="dialog-content"></div></dialog>
+          <dialog id="game-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-description"><div id="dialog-content"></div></dialog>
 
           <div class="below-world">
             <section class="welcome-copy" id="about">
